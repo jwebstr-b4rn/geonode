@@ -9,7 +9,8 @@ Table of Contents
   - [Try out GeoNode](#try-out-geonode)
   - [Quick Docker Start](#quick-docker-start)
   - [Learn GeoNode](#learn-geonode)
-  - [Development](#development)
+- [Development](#development)
+  - [Performance tuning](#performance-tuning)
   - [Contributing](#contributing)
   - [Roadmap](#roadmap)
   - [Showcase](#showcase)
@@ -106,6 +107,14 @@ If you're planning to customize your GeoNode instance or to extend
 its functionalities it's not advisable to change core files in any
 case. In this case, it's common to setup a [GeoNode Project
 Template](https://github.com/GeoNode/geonode-project).
+
+Performance tuning
+------------------
+
+If you are running GeoNode with a larger dataset or need better throughput,
+see [PERFORMANCE_TUNING.md](PERFORMANCE_TUNING.md) for production-oriented
+configuration guidance around caching, Celery, database connections, search,
+and uWSGI worker sizing.
 
 Contributing
 ------------
