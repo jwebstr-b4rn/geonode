@@ -150,3 +150,87 @@ If you want, the next step should be to measure the current slow path and optimi
 - or slow GeoServer/WMS requests.
 
 That will let you target the highest-value 2–3 changes instead of guessing.
+
+## 9. Why it can still be slow even after all the obvious tuning
+
+If you do **all** of the checklist above and it is still noticeably slow, the remaining bottleneck is usually one of these:
+
+### A. Permission filtering on large catalogs
+
+A lot of GeoNode request paths ask django-guardian for the set of objects a user can see, then filter the main queryset against that permission set. You can see this pattern in the security registry, base autocomplete, and API views. On a large catalog, object-level permissions can become one of the most expensive parts of list/search requests. 【F:geonode/security/registry.py†L255-L320】【F:geonode/security/registry.py†L372-L390】【F:geonode/base/views.py†L187-L202】【F:geonode/base/api/views.py†L309-L336】
+
+Why this matters:
+
+- every visible-resource query has to consider object permissions,
+- permission changes can invalidate caches,
+- and anonymous/public access can still involve large permission sets.
+
+There is permission caching in the code, but when permissions are cleared globally it wipes the whole default cache, so frequent permission churn can reduce cache effectiveness. 【F:geonode/security/registry.py†L244-L249】【F:geonode/security/registry.py†L465-L470】
+
+### B. Too many public/default permissions to synchronize
+
+Uploaded resources are public and downloadable by default unless you change the defaults:
+
+```env
+DEFAULT_ANONYMOUS_VIEW_PERMISSION=False
+DEFAULT_ANONYMOUS_DOWNLOAD_PERMISSION=False
+```
+
+If your ISP workflow does **not** require new uploads to be public immediately, changing those defaults can reduce permission fan-out and simplify visibility checks for newly created content. The defaults are currently both `True`. 【F:geonode/settings.py†L1866-L1873】
+
+### C. Search endpoints are doing more than they look like
+
+The main resource API combines dynamic filters, sorting, search, extent filtering, permission filtering, favorites, and pagination on the same base queryset. That is convenient, but on large datasets it means catalogue pages can become expensive very quickly, especially when users search broad text fields or sort on non-indexed columns. 【F:geonode/base/api/views.py†L314-L328】
+
+If catalogue/search is your pain point, treat it like a database problem first:
+
+- measure the exact SQL,
+- add the missing indexes for your real filters/sorts,
+- and narrow the search surface.
+
+### D. Thumbnail generation and publication side effects
+
+Dataset and map save flows can trigger thumbnail creation work. Even when that work is queued, it still adds backend load; if it runs eagerly or the worker pool is undersized, users will feel it during import/publication spikes. 【F:geonode/geoserver/signals.py†L117-L160】
+
+### E. Upload concurrency can swamp the node
+
+The default maximum parallel uploads per user is `5`. For a large ISP dataset with heavy files, that can saturate disk, CPU, GeoServer publication, and PostGIS import pipelines faster than the web UI itself. Lowering this is often one of the simplest ways to stabilize the whole system during busy periods. 【F:geonode/settings.py†L2165-L2167】
+
+### F. Dynamic WMS rendering instead of cached tiles
+
+GeoNode serves dynamic maps via WMS, and the project documentation explicitly calls out GeoWebCache as the mechanism that makes maps more responsive by caching tiles. If users are mostly browsing the same base layers repeatedly and you are still hitting live WMS rendering for each pan/zoom, map responsiveness will remain poor no matter how fast Django gets. 【F:geonode/templates/developer.html†L28-L32】【F:geonode/templates/developer.html†L66-L69】
+
+### G. GeoServer/PostGIS, not Django, is the true bottleneck
+
+Once you fix Python-side issues, the slow part is usually one of:
+
+- spatial queries missing the right indexes,
+- very complex styles,
+- large rasters,
+- expensive reprojection,
+- or too much concurrent import/render work on the same machine.
+
+At that point, keep optimizing the data path, not just the app container.
+
+## 10. The most likely “major noticeable” reasons for slowness
+
+If I had to rank the biggest remaining causes for a large deployment, I would check them in this order:
+
+1. **PostGIS query plan / missing indexes** on the catalogue queries users actually run. 【F:geonode/base/api/views.py†L314-L328】
+2. **Object-permission filtering overhead** from django-guardian on large result sets. 【F:geonode/security/registry.py†L255-L320】【F:geonode/security/registry.py†L372-L390】
+3. **GeoServer rendering uncached WMS** instead of serving cached tiles. 【F:geonode/templates/developer.html†L31-L32】【F:geonode/templates/developer.html†L68-L69】
+4. **Inline or overloaded background work** from publication, thumbnails, and imports. 【F:geonode/geoserver/signals.py†L117-L160】
+5. **Too many worker processes or too much upload concurrency** for the hardware. 【F:uwsgi.ini†L30-L38】【F:geonode/settings.py†L2165-L2167】
+
+## 11. What I would do next on a real ISP deployment
+
+1. Capture the 3 slowest URLs by real user time.
+2. Split them into:
+   - catalogue/search,
+   - upload/publication,
+   - or map rendering.
+3. For catalogue/search, inspect the SQL and `EXPLAIN ANALYZE`.
+4. For maps, verify whether requests are being served from cached tiles or uncached WMS.
+5. For uploads, cap parallel uploads and isolate import workers from browse traffic.
+
+That workflow is usually what turns “it feels slow” into a concrete fix list.
